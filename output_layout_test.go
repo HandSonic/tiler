@@ -29,13 +29,16 @@ func layoutTask(t *testing.T, source string) *Task {
 }
 
 func TestFileTileLayoutResumeAndRepair(t *testing.T) {
-	for _, pattern := range []string{"tiles/{z}/{y}/{x}.{format}", "tiles/{z}/{-y}/{x}"} {
+	for _, pattern := range []string{"tiles/{z}/{y}/{x}.{format}", "tiles/{z}/{-y}/{x}", "{z}a{x}a{y}"} {
 		t.Run(pattern, func(t *testing.T) {
-			configureRegressionOutput(t)
+			dir := configureRegressionOutput(t)
 			viper.Set("output.format", "file")
 			viper.Set("output.name", "layout")
 			viper.Set("output.resume", true)
 			viper.Set("output.tile_path", pattern)
+			if pattern == "tiles/{z}/{-y}/{x}" {
+				viper.Set("output.failure_file", filepath.Join(dir, "layout", "tiles", "2", "2", "errors.json"))
+			}
 			body := tileDataPNG(t)
 			var fail atomic.Bool
 			fail.Store(true)
@@ -54,7 +57,7 @@ func TestFileTileLayoutResumeAndRepair(t *testing.T) {
 			if err := first.Download(); err == nil {
 				t.Fatal("expected initial request failure")
 			}
-			report := filepath.Join(first.File, "failures.json")
+			report := first.failurePath
 			manifest, err := LoadFailureManifest(report)
 			if err != nil {
 				t.Fatal(err)
@@ -89,6 +92,9 @@ func TestFileTileLayoutResumeAndRepair(t *testing.T) {
 			got, err := os.ReadFile(filepath.Join(first.File, filepath.FromSlash(relative)))
 			if err != nil || string(got) != string(body) {
 				t.Fatalf("incorrect output tile: %v", err)
+			}
+			if actual := archiveV2Snapshot(t, first.File, ""); len(actual) != 1 || string(actual["2/3/1"]) != string(body) {
+				t.Fatal("conversion did not read back the repaired tile")
 			}
 			if err := layoutTask(t, source).Download(); err != nil {
 				t.Fatal(err)
@@ -167,7 +173,7 @@ func TestS3TileLayoutHeadUsesSameKeyAndChecksIdentity(t *testing.T) {
 }
 
 func TestFileTileLayoutCannotReplaceMetadataOrFailureManifest(t *testing.T) {
-	for _, pattern := range []string{"metadata.json/{z}/{x}/{y}.{format}", "failures.json/{z}/{x}/{y}.{format}"} {
+	for _, pattern := range []string{"metadata.json/{z}/{x}/{y}.{format}", "failures.json/{z}/{x}/{y}.{format}", "conf.xml/{z}/{x}/{y}.{format}"} {
 		t.Run(pattern, func(t *testing.T) {
 			configureRegressionOutput(t)
 			viper.Set("output.name", "layout")

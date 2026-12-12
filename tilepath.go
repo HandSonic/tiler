@@ -187,6 +187,10 @@ func parseTilePath(pattern, relative string) (tile maptile.Tile, format string, 
 	if err != nil {
 		return tile, "", false, err
 	}
+	// A flat template such as {z}a{x}a{y} can also match a dataset filename.
+	if relative == "metadata.json" || relative == "failures.json" {
+		return tile, "", false, nil
+	}
 	if len(relative) > maxTilePathUnits*utf8.UTFMax {
 		return tile, "", true, fmt.Errorf("tile path exceeds the 32K UTF-16 unit parser budget")
 	}

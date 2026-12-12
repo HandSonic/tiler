@@ -482,6 +482,7 @@ func archiveS3TilesToMBTiles(ctx context.Context, out *s3Output, prefix, filenam
 	if err != nil {
 		return result, err
 	}
+	explicitFormat := target != ""
 	if target == "" {
 		target, err = archiveFormat(metadata["format"])
 		if err != nil {
@@ -557,7 +558,7 @@ func archiveS3TilesToMBTiles(ctx context.Context, out *s3Output, prefix, filenam
 		if target == "" {
 			target = sourceFormat
 		}
-		if opts.Format == "" && sourceFormat != "" && sourceFormat != target {
+		if !explicitFormat && sourceFormat != "" && sourceFormat != target {
 			return fmt.Errorf("mixed S3 tile formats require an explicit -format")
 		}
 		body, err = archivePrepareTileData(body, sourceFormat, target)
@@ -786,12 +787,23 @@ func archiveS3ConvertToTiles(ctx context.Context, out *s3Output, input, prefix, 
 	if anyObjects {
 		if err := archiveS3Walk(ctx, out, prefix, func(key, relative string, size int64) error {
 			tile, pathFormat, matched, err := parseTilePath(pattern, relative)
-			if err != nil || !matched || size <= 0 {
+			if err != nil || size <= 0 || strings.HasSuffix(key, "/") || relative == "metadata.json" {
 				return err
 			}
 			head, exists, err := archiveS3Head(ctx, out, key)
 			if err != nil {
 				return err
+			}
+			if !matched {
+				// Direct downloads can leave marked tiles outside the current
+				// layout even when the prefix already has metadata.json.
+				if !exists || head.Metadata["tiler-path"] == "" {
+					return nil
+				}
+				if head.Metadata["tiler-path"] != fmt.Sprintf("%x", sha256.Sum256([]byte(pattern))) {
+					return fmt.Errorf("existing S3 tile %q uses a different tile_path; keep the original template or choose a new prefix", key)
+				}
+				return nil
 			}
 			if !exists || head.ContentLength == nil || aws.ToInt64(head.ContentLength) != size {
 				return fmt.Errorf("existing S3 tile %q changed while preparing the conversion", key)

@@ -34,6 +34,7 @@ func convertLocalArchive(ctx context.Context, input, output string, opts Archive
 	if err != nil {
 		return result, err
 	}
+	explicitFormat := targetFormat != ""
 	info, err := os.Stat(input)
 	if err != nil {
 		return result, fmt.Errorf("open archive input: %w", err)
@@ -140,7 +141,13 @@ func convertLocalArchive(ctx context.Context, input, output string, opts Archive
 				return result, err
 			}
 		}
-		if err := archiveCheckFilePattern(outputPattern); err != nil {
+		// A download with a separate report can already use failures.json/
+		// as its declared layout. Only new layouts must leave that name free.
+		reserved := []string{"metadata.json", "conf.xml"}
+		if !existing || !opts.Append {
+			reserved = append(reserved, "failures.json")
+		}
+		if err := validateTilePathFileConflicts(outputPattern, "", reserved...); err != nil {
 			return result, err
 		}
 	}
@@ -202,7 +209,9 @@ func convertLocalArchive(ctx context.Context, input, output string, opts Archive
 				}
 			}
 		}
+		matched := false
 		incomingMetadata, err := walker(ctx, path, pattern, func(z int, x, y uint32, body []byte, sourceFormat string) error {
+			matched = true
 			if _, err := tx.ExecContext(ctx, "INSERT INTO input_seen(z,x,y) VALUES(?,?,?)", z, x, y); err != nil {
 				return fmt.Errorf("duplicate input tile coordinate %d/%d/%d: %w", z, x, y, err)
 			}
@@ -225,7 +234,7 @@ func convertLocalArchive(ctx context.Context, input, output string, opts Archive
 			if existing && opts.Append && directoryOutput && !keepExisting && targetFormat != sourceFormat {
 				return fmt.Errorf("directory append cannot change the existing tile format")
 			}
-			if opts.Format == "" && targetFormat != sourceFormat {
+			if !explicitFormat && targetFormat != sourceFormat {
 				return fmt.Errorf("mixed tile formats; set -format to choose the target encoding")
 			}
 			// Keep path/format validation for old empty tiles: silently retaining
@@ -256,6 +265,10 @@ func convertLocalArchive(ctx context.Context, input, output string, opts Archive
 		})
 		if err != nil {
 			return err
+		}
+		// Overlapping tiles still count as input even if none were inserted.
+		if !existingInput && !matched {
+			return fmt.Errorf("input contains no supported tiles")
 		}
 		if existingInput && (kind == "file" || kind == "mbtiles") {
 			// An incomplete download may declare coverage whose failed tiles
@@ -305,9 +318,6 @@ func convertLocalArchive(ctx context.Context, input, output string, opts Archive
 	}
 	if err := importOne(input, opts.InputTilePath, opts.Append && existing); err != nil {
 		return result, err
-	}
-	if extent.count == 0 {
-		return result, fmt.Errorf("input contains no supported tiles")
 	}
 	if metadata == nil {
 		metadata = make(map[string]string)
@@ -533,10 +543,6 @@ func archiveOutputKind(output, requested string) (string, error) {
 	}
 }
 
-func archiveCheckFilePattern(pattern string) error {
-	return validateTilePathFileConflicts(pattern, "", "metadata.json", "failures.json")
-}
-
 func archiveWalkLocal(ctx context.Context, input, pattern string, visit archiveVisit) (map[string]string, error) {
 	info, err := os.Lstat(input)
 	if err != nil {
@@ -627,6 +633,16 @@ func archiveWalkDirectoryCanonical(ctx context.Context, input, pattern string, r
 		}
 		tile, format, matched, err := parseTilePath(pattern, filepath.ToSlash(relative))
 		if err != nil {
+			// A report or its parent can have the same depth as an extensionless
+			// tile. Keep rejecting malformed files and directories at valid XYZs.
+			if entry.IsDir() {
+				return nil
+			}
+			if entry.Type().IsRegular() && strings.EqualFold(filepath.Ext(relative), ".json") {
+				if _, reportErr := LoadFailureManifest(path); reportErr == nil {
+					return nil
+				}
+			}
 			return fmt.Errorf("tile path %s: %w", relative, err)
 		}
 		if !matched {

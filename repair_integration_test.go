@@ -726,7 +726,7 @@ func TestRepairManifestValidationPrecedesOutputMutation(t *testing.T) {
 func TestRepairManifestValidationDoesNotCreateOutput(t *testing.T) {
 	for _, testcase := range []struct{ kind, report string }{
 		{"file", "invalid.txt"}, {"mbtiles", "invalid.txt"},
-		{"file", "metadata.json/errors.json"}, {"mbtiles", "errors.json"},
+		{"file", "metadata.json/errors.json"}, {"file", "conf.xml/errors.json"}, {"mbtiles", "errors.json"},
 		{"mbtiles", "../tiles.json-wal/errors.json"}, {"mbtiles", "../tiles.json-journal/errors.json"},
 		{"compactv2", "conf.xml/errors.json"}, {"compactv2", "CONF.CDI/errors.json"},
 		{"compactv2", "_ALLLAYERS/l00/r0000c0000.BUNDLE/errors.json"},

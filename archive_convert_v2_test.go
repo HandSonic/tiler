@@ -437,7 +437,15 @@ func TestArchiveV2AppendFailureLeavesOriginalArchiveUntouched(t *testing.T) {
 		if _, err := convertLocalArchive(ctx, region, output, ArchiveConvertOptions{}); err != nil {
 			t.Fatal(err)
 		}
+		// A fully overlapping source is valid, but a layout that matches no
+		// input tiles must not succeed just because the destination has tiles.
+		if _, err := convertLocalArchive(ctx, region, output, ArchiveConvertOptions{Append: true}); err != nil {
+			t.Fatalf("overlapping append rejected: %v", err)
+		}
 		before, _ := os.ReadFile(output)
+		if _, err := convertLocalArchive(ctx, region, output, ArchiveConvertOptions{Append: true, InputTilePath: "missing/{z}/{x}/{y}.{format}"}); err == nil || !strings.Contains(err.Error(), "no supported tiles") {
+			t.Fatalf("unmatched append layout: %v", err)
+		}
 		if _, err := convertLocalArchive(ctx, broken, output, ArchiveConvertOptions{Append: true}); err == nil {
 			t.Fatal("broken append accepted")
 		}
@@ -477,10 +485,22 @@ func TestArchiveV2FileOverwriteAndAppendPathProtection(t *testing.T) {
 	if len(actual) != 1 || actual["1/1/1"] == nil {
 		t.Fatalf("overwrite did not replace old directory: %v", actual)
 	}
-	for _, opts := range []ArchiveConvertOptions{{Append: true, Overwrite: true}, {OutputTilePath: "metadata.json/{z}/{x}/{y}.{format}"}} {
+	for _, opts := range []ArchiveConvertOptions{
+		{Append: true, Overwrite: true},
+		{OutputTilePath: "metadata.json/{z}/{x}/{y}.{format}"},
+		{OutputTilePath: "failures.json/{z}/{x}/{y}.{format}"},
+		{OutputTilePath: "conf.xml/{z}/{x}/{y}.{format}"},
+	} {
 		if _, err := convertLocalArchive(ctx, a, filepath.Join(t.TempDir(), "new"), opts); err == nil {
 			t.Fatalf("invalid options accepted: %+v", opts)
 		}
+	}
+	// Downloads can move their report outside this directory.
+	custom := t.TempDir()
+	archiveTestWrite(t, filepath.Join(custom, "metadata.json"), []byte(`{"tile_path":"failures.json/{z}/{x}/{y}.{format}"}`))
+	archiveTestWrite(t, filepath.Join(custom, "failures.json", "1", "0", "0.png"), archiveTestPNG(t, color.White))
+	if result, err := convertLocalArchive(ctx, b, custom, ArchiveConvertOptions{Append: true}); err != nil || result.Tiles != 2 {
+		t.Fatalf("append to existing custom layout: %+v, %v", result, err)
 	}
 }
 

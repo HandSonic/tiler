@@ -218,9 +218,9 @@ func (task *Task) setupFailureManifest() error {
 			files = append(files, target.Path+"-wal", target.Path+"-journal")
 		}
 		if task.outformat == "file" || task.outformat == "compactv2" {
-			files = []string{filepath.Join(target.Path, "metadata.json")}
+			files = []string{filepath.Join(target.Path, "metadata.json"), filepath.Join(target.Path, "conf.xml")}
 			if task.outformat == "compactv2" {
-				files = append(files, filepath.Join(target.Path, "conf.xml"), filepath.Join(target.Path, "conf.cdi"))
+				files = append(files, filepath.Join(target.Path, "conf.cdi"))
 			}
 		}
 		// These files may not exist until output initialization. Check path
@@ -232,7 +232,7 @@ func (task *Task) setupFailureManifest() error {
 		}
 	}
 	if task.outformat == "file" {
-		reserved := []string{"metadata.json"}
+		reserved := []string{"metadata.json", "conf.xml"}
 		root, err := filepath.Abs(task.File)
 		if err != nil {
 			return err

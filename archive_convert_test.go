@@ -554,11 +554,13 @@ func TestArchiveRejectsMixedFormatsAndDuplicateCoordinates(t *testing.T) {
 func TestArchiveMetadataFormatDoesNotSilentlyTranscodeMixedInput(t *testing.T) {
 	input := t.TempDir()
 	archiveTestWrite(t, filepath.Join(input, "1", "0", "0.png"), archiveTestPNG(t, color.White))
-	archiveTestWrite(t, filepath.Join(input, "1", "0", "1.jpg"), archiveTestPNG(t, color.Black))
+	archiveTestWrite(t, filepath.Join(input, "1", "0", "1.jpg"), tileDataJPEG(t))
 	archiveTestWrite(t, filepath.Join(input, "metadata.json"), []byte(`{"format":"png"}`))
 	output := filepath.Join(t.TempDir(), "out.mbtiles")
-	if _, err := ConvertArchive(context.Background(), input, output, ArchiveConvertOptions{}); err == nil || !strings.Contains(err.Error(), "mixed tile formats") {
-		t.Fatalf("mixed input silently transcoded: %v", err)
+	for _, format := range []string{"", "  "} {
+		if _, err := ConvertArchive(context.Background(), input, output, ArchiveConvertOptions{Format: format}); err == nil || !strings.Contains(err.Error(), "mixed tile formats") {
+			t.Fatalf("mixed input silently transcoded with format %q: %v", format, err)
+		}
 	}
 	if _, err := ConvertArchive(context.Background(), input, output, ArchiveConvertOptions{Format: "png"}); err != nil {
 		t.Fatalf("explicit target format rejected: %v", err)

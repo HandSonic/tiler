@@ -107,11 +107,22 @@ func TestAuditS3AppendValidatesEveryExistingTileIdentity(t *testing.T) {
 	}
 	store.objects["dest/tiles/2/0/0.png"] = archiveS3TestObject{body: body, metadata: identity(defaultTilePath, "2/0/0")}
 	store.objects["dest/tiles/2/1/2.png"] = archiveS3TestObject{body: body, metadata: identity("{z}/{y}/{x}.{format}", "2/2/1")}
+	store.objects["dest/custom/2_2_1"] = archiveS3TestObject{body: body, metadata: identity("{z}_{x}_{y}", "2/2/1")}
+	store.objects["dest/legacy/2_2_1"] = store.objects["dest/custom/2_2_1"]
+	store.put("dest/legacy/metadata.json", []byte(`{"name":"legacy"}`))
 	input := t.TempDir()
 	archiveTestWrite(t, filepath.Join(input, "3", "4", "4.png"), body)
-	_, err := ConvertArchive(context.Background(), input, "s3://dest/tiles/", ArchiveConvertOptions{S3: out, Append: true})
-	if err == nil || (!strings.Contains(err.Error(), "tile_path") && !strings.Contains(err.Error(), "layout")) || store.count(http.MethodPut) != 0 {
-		t.Fatalf("mixed existing tile identities changed dataset: err=%v puts=%d", err, store.count(http.MethodPut))
+	opts := ArchiveConvertOptions{S3: out, Append: true}
+	for _, prefix := range []string{"s3://dest/tiles/", "s3://dest/custom/", "s3://dest/legacy/"} {
+		_, err := ConvertArchive(context.Background(), input, prefix, opts)
+		if err == nil || (!strings.Contains(err.Error(), "tile_path") && !strings.Contains(err.Error(), "layout")) || store.count(http.MethodPut) != 0 {
+			t.Fatalf("layout conflict at %s: err=%v puts=%d", prefix, err, store.count(http.MethodPut))
+		}
+	}
+	store.put("dest/custom/notes.txt", []byte("unrelated"))
+	opts.OutputTilePath = "{z}_{x}_{y}"
+	if result, err := ConvertArchive(context.Background(), input, "s3://dest/custom/", opts); err != nil || result.Tiles != 2 {
+		t.Fatalf("append with original layout and unrelated file: %+v, %v", result, err)
 	}
 }
 
