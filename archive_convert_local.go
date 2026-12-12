@@ -35,6 +35,9 @@ func convertLocalArchive(ctx context.Context, input, output string, opts Archive
 		return result, err
 	}
 	explicitFormat := targetFormat != ""
+	// Only raw vector tiles need a fallback when no encoding is detectable.
+	// Supplemental metadata does not describe a retained append target.
+	hint, _ := archiveFormat(opts.Metadata["format"])
 	info, err := os.Stat(input)
 	if err != nil {
 		return result, fmt.Errorf("open archive input: %w", err)
@@ -224,7 +227,7 @@ func convertLocalArchive(ctx context.Context, input, output string, opts Archive
 					return nil
 				}
 				sourceFormat, err = archiveInferFormat(body)
-				if err != nil && targetFormat == PBF {
+				if err != nil && (targetFormat == PBF || (!existingInput && targetFormat == "" && hint == PBF)) {
 					sourceFormat, err = PBF, nil
 				}
 				if err != nil {

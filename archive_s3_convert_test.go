@@ -269,7 +269,7 @@ func TestS3ConversionLooseRoundTripWithPaginationAndCustomLayouts(t *testing.T) 
 }
 
 func TestS3ConversionChecksDirectDownloadMarkers(t *testing.T) {
-	_, out := archiveS3Store(t)
+	store, out := archiveS3Store(t)
 	out.bucket, out.prefix, out.tilePath = "tiles", "direct", "{z}/{y}/{x}.{format}"
 	tile := maptile.Tile{Z: 2, X: 3, Y: 1}
 	body := tileDataPNG(t)
@@ -288,6 +288,25 @@ func TestS3ConversionChecksDirectDownloadMarkers(t *testing.T) {
 	}
 	if got := archiveS3ReadMBTile(t, destination, 2, 3, 1); !bytes.Equal(got, body) {
 		t.Fatal("correctly configured direct S3 tile changed coordinates or bytes")
+	}
+	// A second layout can have keys that do not match the first at all.
+	out.tilePath = "{z}_{x}_{y}"
+	tile.X = 2
+	if err := out.saveContext(context.Background(), Tile{T: tile, C: body}, PNG); err != nil {
+		t.Fatal(err)
+	}
+	store.put("tiles/direct/metadata.json", []byte(`{"tile_path":"{z}/{y}/{x}.{format}"}`))
+	store.put("tiles/direct/0-notes.txt", []byte("unrelated"))
+	store.fail("HEAD tiles/direct/0-notes.txt", http.StatusForbidden)
+	mixed := filepath.Join(t.TempDir(), "mixed.mbtiles")
+	if _, err := ConvertArchive(context.Background(), "s3://tiles/direct/", mixed, ArchiveConvertOptions{S3: out}); err == nil || !strings.Contains(err.Error(), "different tile_path") {
+		t.Fatalf("automatic import failed to report a second layout: %v", err)
+	}
+	if _, err := ConvertArchive(context.Background(), "s3://tiles/direct/", mixed, ArchiveConvertOptions{S3: out, InputTilePath: out.tilePath}); err != nil {
+		t.Fatalf("cannot recover the selected layout: %v", err)
+	}
+	if got := archiveV2Snapshot(t, mixed, ""); len(got) != 1 || !bytes.Equal(got["2/2/1"], body) {
+		t.Fatal("explicit import did not preserve the selected tile")
 	}
 }
 
@@ -500,12 +519,33 @@ func TestS3ConversionPBFAndExtensionlessTiles(t *testing.T) {
 	if !bytes.Equal(archiveS3ReadMBTile(t, raster, 0, 0, 0), png) {
 		t.Fatal("metadata override changed the source image")
 	}
+	jpeg := filepath.Join(t.TempDir(), "converted.mbtiles")
+	if _, err := ConvertArchive(context.Background(), "s3://source/raster/", jpeg, ArchiveConvertOptions{S3: out, Format: "jpg", Metadata: map[string]string{"format": "PNG32"}}); err != nil {
+		t.Errorf("supplemental metadata blocked explicit conversion: %v", err)
+	} else if got := http.DetectContentType(archiveS3ReadMBTile(t, jpeg, 0, 0, 0)); got != "image/jpeg" {
+		t.Errorf("explicit JPEG conversion returned %s", got)
+	}
 	vector := []byte{0x1a, 0x0b, 0x0a, 0x04, 't', 'e', 's', 't', 0x28, 0x80, 0x20, 0x78, 0x02}
 	packed, err := archiveGzip(vector)
 	if err != nil {
 		t.Fatal(err)
 	}
 	layers := map[string]string{"vector_layers": `[{"id":"test","fields":{}}]`}
+	t.Run("raw vector hint", func(t *testing.T) {
+		dir := t.TempDir()
+		archiveTestWrite(t, filepath.Join(dir, "0", "0", "0"), vector)
+		store.put("source/raw/0/0/0", vector)
+		opts := ArchiveConvertOptions{S3: out, InputTilePath: "{z}/{x}/{y}", Metadata: map[string]string{"format": "mvt", "vector_layers": layers["vector_layers"]}}
+		for _, input := range []string{dir, "s3://source/raw/"} {
+			output := filepath.Join(t.TempDir(), "raw.mbtiles")
+			if _, err := ConvertArchive(context.Background(), input, output, opts); err != nil {
+				t.Fatalf("read raw tile from %s: %v", input, err)
+			}
+			if !bytes.Equal(archiveV2Snapshot(t, output, "")["0/0/0"], vector) {
+				t.Fatalf("raw vector changed for %s", input)
+			}
+		}
+	})
 	t.Run("legacy gzip source", func(t *testing.T) {
 		store.putEncoded("source/legacy/0/0/0", packed, "gzip")
 		output := filepath.Join(t.TempDir(), "legacy.mbtiles")

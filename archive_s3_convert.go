@@ -484,10 +484,8 @@ func archiveS3TilesToMBTiles(ctx context.Context, out *s3Output, prefix, filenam
 	if err := archiveApplyMetadata(metadata, opts.Metadata); err != nil {
 		return result, err
 	}
-	hint, err := archiveFormat(opts.Metadata["format"])
-	if err != nil {
-		return result, err
-	}
+	// A supplemental format is only a hint for unmarked raw vector tiles.
+	hint, _ := archiveFormat(opts.Metadata["format"])
 	target, err := archiveFormat(opts.Format)
 	if err != nil {
 		return result, err
@@ -519,6 +517,12 @@ func archiveS3TilesToMBTiles(ctx context.Context, out *s3Output, prefix, filenam
 			return fmt.Errorf("S3 tile %q: %w", key, err)
 		}
 		if !matches {
+			// An explicit layout can recover one dataset from a mixed prefix.
+			if opts.InputTilePath == "" && size > 0 {
+				if err := archiveS3CheckOtherLayout(ctx, out, key, relative, pattern); err != nil {
+					return fmt.Errorf("%w; use -input-tile-path to select a layout", err)
+				}
+			}
 			return nil
 		}
 		if size > maxTileDataBytes {
@@ -659,6 +663,22 @@ func archiveS3ConvertToObject(ctx context.Context, out *s3Output, input string, 
 // three numeric runs cannot be tiles, even under a different template.
 var possibleS3Tile = regexp.MustCompile(`[0-9][^0-9]+[0-9]+[^0-9]+[0-9]`)
 
+// Direct downloads can leave marked tiles outside the selected layout,
+// including in prefixes with a metadata.json file.
+func archiveS3CheckOtherLayout(ctx context.Context, out *s3Output, key, relative, pattern string) error {
+	if !possibleS3Tile.MatchString(relative) {
+		return nil
+	}
+	head, exists, err := archiveS3Head(ctx, out, key)
+	if err != nil || !exists {
+		return err
+	}
+	if hash := head.Metadata["tiler-path"]; hash != "" && hash != fmt.Sprintf("%x", sha256.Sum256([]byte(pattern))) {
+		return fmt.Errorf("S3 tile %q uses a different tile_path", key)
+	}
+	return nil
+}
+
 func archiveS3ConvertToTiles(ctx context.Context, out *s3Output, input, prefix, work string, opts ArchiveConvertOptions) (ArchiveConvertResult, error) {
 	var result ArchiveConvertResult
 	pattern := opts.OutputTilePath
@@ -755,23 +775,12 @@ func archiveS3ConvertToTiles(ctx context.Context, out *s3Output, input, prefix, 
 			if err != nil || size <= 0 || strings.HasSuffix(key, "/") {
 				return err
 			}
-			if !matched && !possibleS3Tile.MatchString(relative) {
-				return nil
+			if !matched {
+				return archiveS3CheckOtherLayout(ctx, out, key, relative, pattern)
 			}
 			head, exists, err := archiveS3Head(ctx, out, key)
 			if err != nil {
 				return err
-			}
-			if !matched {
-				// Direct downloads can leave marked tiles outside the current
-				// layout even when the prefix already has metadata.json.
-				if !exists || head.Metadata["tiler-path"] == "" {
-					return nil
-				}
-				if head.Metadata["tiler-path"] != fmt.Sprintf("%x", sha256.Sum256([]byte(pattern))) {
-					return fmt.Errorf("existing S3 tile %q uses a different tile_path; keep the original template or choose a new prefix", key)
-				}
-				return nil
 			}
 			if !exists || head.ContentLength == nil || aws.ToInt64(head.ContentLength) != size {
 				return fmt.Errorf("existing S3 tile %q changed while preparing the conversion", key)
