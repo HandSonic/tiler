@@ -42,7 +42,7 @@ Windows PowerShell 可直接使用示例中的单引号模板；将 `./tiler` �
 | `-output-type file\|mbtiles\|pmtiles\|compactv2` | 显式指定输出形式；新 Compact 目录须显式指定；已有 Compact 由 conf.xml 识别，其余目录默认散瓦片，归档由扩展名识别 |
 | `-input-tile-path` | 显式输入目录布局；未提供时读取 `metadata.json` 的 `tile_path`；缺少模板且 `scheme=tms` 时使用 `{z}/{x}/{-y}.{format}`，其余回落到默认 XYZ |
 | `-tile-path` | 输出散瓦片布局；本地默认 XYZ，S3 未显式指定时先使用配置中的 `output.tile_path`，再默认 XYZ |
-| `-format png\|jpg\|pbf\|webp` | 目标编码；混合格式输入需明确选择目标 |
+| `-format png\|jpg\|pbf\|webp` | 指定目标编码。混合图片或图片内容与声明不符时，须明确指定可转换的目标格式。空白参数和 `-metadata` 中的 `format` 不会授权图片转码 |
 | `-name` | 可选归档名称 |
 | `-metadata FILE` | 读取额外 JSON 对象（最多 16 MiB），例如 S3 散瓦片所需的矢量 `vector_layers` |
 | `-overwrite` | 显式替换归档/本地目录，或覆盖 S3 前缀中的同 key 瓦片 |
@@ -102,7 +102,7 @@ tile_path = "{z}/{y}/{x}.{format}"
 
 读取逐瓦片直存的 S3 自定义布局时，如前缀下没有 `metadata.json`，需用 `-input-tile-path '{z}/{y}/{x}.{format}'` 等参数明确原模板。转换也会核对对象上的模板、坐标和格式标记；不匹配会报错，避免静默交换 x/y。
 
-向已有的 S3 散瓦片前缀执行 `convert -append` 或 `convert -overwrite` 时，程序会对不匹配输出模板的非空普通对象各发一次 HEAD，跳过根部 `metadata.json` 和目录标记。若旧瓦片的 `tiler-path` 标记指向另一模板，转换会在写入前停止。请用 `-tile-path` 指定原模板或换用新前缀。
+向已有的 S3 散瓦片前缀执行 `convert -append` 或 `convert -overwrite` 时，程序会用 HEAD 核对旧瓦片。即使键名不匹配输出模板，只要相对路径含至少三组用非数字字符分开的数字，就可能是另一种布局的瓦片，也会检查。空对象和目录标记跳过。若 `tiler-path` 标记指向另一模板，转换会在写入前停止。请为每个数据集使用独立前缀，并用 `-tile-path` 指定原模板。
 
 S3 输入支持未编码对象及 `Content-Encoding: gzip` 的瓦片、元数据和归档。HTTP gzip 会先解码，瓦片与元数据仍同时检查编码和解码后的大小；归档流式解码。其他 HTTP 内容编码会明确报错。PBF 在归档中的内容压缩规则保持不变。
 
@@ -204,7 +204,7 @@ timeout_seconds = 60
 | `mbtiles` | 数据库完整路径加 `.failures.json`，例如 `output/basemap.mbtiles.failures.json` |
 | `s3` | `output.directory/地图名-zmin-max.ID.failures.json`，日志显示实际路径 |
 
-也可在 `[output]` 设置 `failure_file = "output/failures.json"`。路径必须以 `.json` 结尾，不能占用输出自身或其父目录，也不能把元数据文件、MBTiles 数据库及其 `-wal`/`-journal`、Compact 配置或 bundle 当成报告目录。普通 Compact 层目录内的 `errors.json` 和缓存外的报告仍可使用，检查在创建输出前完成。S3 的清单保存在本地，不作为对象上传。
+也可在 `[output]` 设置 `failure_file = "output/failures.json"`。路径必须以 `.json` 结尾，不能占用输出自身或其父目录，也不能把元数据文件、MBTiles 数据库及其 `-wal`/`-journal`、Compact 配置或 bundle 当成报告目录。本地散瓦片清单及其父目录不能占用模板可识别的瓦片位置，即使扩展名与本次下载格式不同。普通 Compact 层目录内的 `errors.json` 和缓存外的报告仍可使用，检查在创建输出前完成。S3 的清单保存在本地，不作为对象上传。
 
 自动生成的清单文件名也会在下载瓦片前检查长度，包括 MBTiles 的报告后缀和 Linux 常见文件系统上的 UTF-8 字节数；其他平台不套用这一字节上限。超限时应缩短 `tm.name` / `output.name`，或显式设置较短的 `output.failure_file`。
 

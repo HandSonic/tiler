@@ -16,6 +16,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -475,7 +476,16 @@ func archiveS3TilesToMBTiles(ctx context.Context, out *s3Output, prefix, filenam
 	if err != nil {
 		return result, err
 	}
+	// Output overrides must not change the encoding of the source tiles.
+	declared, err := archiveFormat(metadata["format"])
+	if err != nil {
+		return result, err
+	}
 	if err := archiveApplyMetadata(metadata, opts.Metadata); err != nil {
+		return result, err
+	}
+	hint, err := archiveFormat(opts.Metadata["format"])
+	if err != nil {
 		return result, err
 	}
 	target, err := archiveFormat(opts.Format)
@@ -484,10 +494,7 @@ func archiveS3TilesToMBTiles(ctx context.Context, out *s3Output, prefix, filenam
 	}
 	explicitFormat := target != ""
 	if target == "" {
-		target, err = archiveFormat(metadata["format"])
-		if err != nil {
-			return result, err
-		}
+		target = declared
 	}
 	db, err := archiveOpenSQLite(filename, false)
 	if err != nil {
@@ -539,14 +546,15 @@ func archiveS3TilesToMBTiles(ctx context.Context, out *s3Output, prefix, filenam
 			sourceFormat = markedFormat
 		}
 		if sourceFormat == "" {
-			sourceFormat, err = archiveFormat(metadata["format"])
-			if err != nil {
-				return err
-			}
+			sourceFormat = declared
 			if sourceFormat == "" {
 				sourceFormat, err = archiveS3InferFormat(body, contentEncoding)
+				// Raw unmarked PBF needs a hint because it has no magic bytes.
 				if err != nil && target == "" {
-					return err
+					if hint != PBF {
+						return err
+					}
+					sourceFormat = PBF
 				}
 			}
 		} else {
@@ -561,7 +569,7 @@ func archiveS3TilesToMBTiles(ctx context.Context, out *s3Output, prefix, filenam
 		if !explicitFormat && sourceFormat != "" && sourceFormat != target {
 			return fmt.Errorf("mixed S3 tile formats require an explicit -format")
 		}
-		body, err = archivePrepareTileData(body, sourceFormat, target)
+		body, err = archivePrepareTileData(body, sourceFormat, target, explicitFormat)
 		if err != nil {
 			return fmt.Errorf("S3 tile %q: %w", key, err)
 		}
@@ -647,6 +655,10 @@ func archiveS3ConvertToObject(ctx context.Context, out *s3Output, input string, 
 	return result, nil
 }
 
+// Every supported template separates z, x and y with non-digits. Keys without
+// three numeric runs cannot be tiles, even under a different template.
+var possibleS3Tile = regexp.MustCompile(`[0-9][^0-9]+[0-9]+[^0-9]+[0-9]`)
+
 func archiveS3ConvertToTiles(ctx context.Context, out *s3Output, input, prefix, work string, opts ArchiveConvertOptions) (ArchiveConvertResult, error) {
 	var result ArchiveConvertResult
 	pattern := opts.OutputTilePath
@@ -676,7 +688,6 @@ func archiveS3ConvertToTiles(ctx context.Context, out *s3Output, input, prefix, 
 	hasDeclaredFormat := listedFormat != ""
 	oldExtent := archiveExtent{}
 	anyObjects := hasMetadata
-	firstExisting := (*maptile.Tile)(nil)
 	err = archiveS3Walk(ctx, out, prefix, func(key, relative string, size int64) error {
 		anyObjects = true
 		tile, format, matched, err := parseTilePath(pattern, relative)
@@ -711,10 +722,6 @@ func archiveS3ConvertToTiles(ctx context.Context, out *s3Output, input, prefix, 
 		if size <= 0 {
 			return nil
 		}
-		if firstExisting == nil {
-			copy := tile
-			firstExisting = &copy
-		}
 		oldExtent.add(int(tile.Z), tile.X, tile.Y)
 		return nil
 	})
@@ -728,30 +735,6 @@ func archiveS3ConvertToTiles(ctx context.Context, out *s3Output, input, prefix, 
 		return result, fmt.Errorf("S3 output tile path must match the existing dataset")
 	}
 	out.allowUnmarkedTiles = hasMetadata && oldPattern == pattern
-	if firstExisting != nil && listedFormat == "" {
-		key := mustArchiveS3TileKey(out, *firstExisting, PNG)
-		head, _, err := archiveS3Head(ctx, out, key)
-		if err != nil {
-			return result, err
-		}
-		if head != nil {
-			listedFormat, err = archiveFormat(head.Metadata["tiler-format"])
-			if err != nil {
-				return result, err
-			}
-		}
-		if listedFormat == "" {
-			body, _, contentEncoding, err := archiveS3ReadObjectVersion(ctx, out, key, maxTileDataBytes, "")
-			if err != nil {
-				return result, err
-			}
-			listedFormat, err = archiveS3InferFormat(body, contentEncoding)
-			if err != nil {
-				return result, fmt.Errorf("existing extensionless S3 tiles need a format in metadata.json: %w", err)
-			}
-		}
-		old["format"] = listedFormat
-	}
 	staged := filepath.Join(work, "s3-tiles.mbtiles")
 	local := opts
 	local.OutputKind, local.Append, local.Overwrite, local.OutputTilePath = "mbtiles", false, false, ""
@@ -760,26 +743,8 @@ func archiveS3ConvertToTiles(ctx context.Context, out *s3Output, input, prefix, 
 	if err != nil {
 		return result, err
 	}
-	oldFormat, err := archiveFormat(old["format"])
-	if err != nil {
-		return result, err
-	}
-	if oldFormat != "" && oldFormat != result.Format {
+	if listedFormat != "" && listedFormat != result.Format {
 		return result, fmt.Errorf("S3 output tile format must match the existing dataset; use a new prefix for a different encoding")
-	}
-	if !hasMetadata && firstExisting != nil && pattern != defaultTilePath {
-		// New direct-download objects carry a path marker, allowing an existing
-		// custom-layout dataset to be extended without a prefix metadata file.
-		head, _, err := archiveS3Head(ctx, out, mustArchiveS3TileKey(out, *firstExisting, result.Format))
-		if err != nil {
-			return result, err
-		}
-		if head == nil || head.Metadata["tiler-path"] == "" {
-			return result, fmt.Errorf("existing custom-layout S3 tiles need layout metadata before they can be extended")
-		}
-		if _, err := out.exists(ctx, *firstExisting, result.Format); err != nil {
-			return result, err
-		}
 	}
 	// Validate every retained tile, not just an overlapping input tile or the
 	// first listed object. Otherwise mixed layouts from older direct downloads
@@ -787,8 +752,11 @@ func archiveS3ConvertToTiles(ctx context.Context, out *s3Output, input, prefix, 
 	if anyObjects {
 		if err := archiveS3Walk(ctx, out, prefix, func(key, relative string, size int64) error {
 			tile, pathFormat, matched, err := parseTilePath(pattern, relative)
-			if err != nil || size <= 0 || strings.HasSuffix(key, "/") || relative == "metadata.json" {
+			if err != nil || size <= 0 || strings.HasSuffix(key, "/") {
 				return err
+			}
+			if !matched && !possibleS3Tile.MatchString(relative) {
+				return nil
 			}
 			head, exists, err := archiveS3Head(ctx, out, key)
 			if err != nil {
@@ -811,16 +779,18 @@ func archiveS3ConvertToTiles(ctx context.Context, out *s3Output, input, prefix, 
 			if err := out.validateTileIdentity(head.Metadata, tile, result.Format); err != nil {
 				return fmt.Errorf("existing S3 tile %q: %w", key, err)
 			}
-			// Without an extension, prefix format, or per-object marker, the
-			// first tile's detected encoding cannot describe every retained
-			// tile. Check those legacy payloads before publishing one format.
+			// Check each legacy payload whose encoding cannot be determined
+			// from its path, prefix or object metadata.
 			if pathFormat == "" && !hasDeclaredFormat && head.Metadata["tiler-format"] == "" {
 				body, _, contentEncoding, err := archiveS3ReadObjectVersion(ctx, out, key, maxTileDataBytes, aws.ToString(head.ETag))
 				if err != nil {
 					return fmt.Errorf("read existing S3 tile %q: %w", key, err)
 				}
 				format, err := archiveS3InferFormat(body, contentEncoding)
-				if err != nil || !sameTileEncoding(format, result.Format) {
+				if err != nil {
+					return fmt.Errorf("detect format of existing S3 tile %q: %w", key, err)
+				}
+				if !sameTileEncoding(format, result.Format) {
 					return fmt.Errorf("existing S3 tile %q has a different or invalid format; use a new output prefix", key)
 				}
 			}
@@ -912,11 +882,6 @@ func archiveS3ConvertToTiles(ctx context.Context, out *s3Output, input, prefix, 
 	}
 	result.Tiles = oldExtent.count + newExtent.count - overlaps
 	return result, nil
-}
-
-func mustArchiveS3TileKey(out *s3Output, tile maptile.Tile, format string) string {
-	relative, _ := renderTilePath(out.tilePath, tile, format)
-	return archiveS3Key(out.prefix, relative)
 }
 
 func archiveS3MergeMetadata(old, incoming map[string]string, before, added archiveExtent, format string) (map[string]string, error) {

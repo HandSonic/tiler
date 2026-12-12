@@ -824,11 +824,11 @@ func archiveValidateVectorLayers(value interface{}) error {
 	return nil
 }
 
-func archivePrepareTileData(body []byte, sourceFormat, targetFormat string) ([]byte, error) {
+func archivePrepareTileData(body []byte, sourceFormat, targetFormat string, allowTranscode bool) ([]byte, error) {
 	if sourceFormat != "" && (sourceFormat == PBF) != (targetFormat == PBF) {
 		return nil, fmt.Errorf("cannot convert between raster images and PBF vector tiles (%s to %s); only PNG/JPEG image transcoding is supported", sourceFormat, targetFormat)
 	}
-	return prepareTileData(body, targetFormat, true)
+	return prepareTileDataWithTranscoding(body, targetFormat, true, allowTranscode)
 }
 
 func archiveInferFormat(body []byte) (string, error) {

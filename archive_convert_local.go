@@ -197,6 +197,9 @@ func convertLocalArchive(ctx context.Context, input, output string, opts Archive
 		}
 		walker := archiveWalkLocal
 		existingInput := existing && opts.Append && !keepExisting
+		// File append leaves retained tiles in place, so transcoding them in
+		// the temporary database cannot correct an existing encoding mismatch.
+		allowTranscode := explicitFormat && !(existingInput && kind == "file")
 		if existingInput {
 			walker = func(ctx context.Context, path, pattern string, visit archiveVisit) (map[string]string, error) {
 				switch kind {
@@ -242,7 +245,7 @@ func convertLocalArchive(ctx context.Context, input, output string, opts Archive
 			if existingInput && len(body) == 0 {
 				return nil
 			}
-			prepared, err := archivePrepareTileData(body, sourceFormat, targetFormat)
+			prepared, err := archivePrepareTileData(body, sourceFormat, targetFormat, allowTranscode)
 			if err != nil {
 				return fmt.Errorf("tile %d/%d/%d: %w", z, x, y, err)
 			}

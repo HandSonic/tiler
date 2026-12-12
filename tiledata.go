@@ -34,6 +34,10 @@ func readTileData(reader io.Reader) ([]byte, error) {
 // PBF sources may already be gzipped; always decode that layer before deciding
 // which representation the destination should receive.
 func prepareTileData(body []byte, format string, gzipPBF bool) ([]byte, error) {
+	return prepareTileDataWithTranscoding(body, format, gzipPBF, true)
+}
+
+func prepareTileDataWithTranscoding(body []byte, format string, gzipPBF, allowTranscode bool) ([]byte, error) {
 	if len(body) == 0 {
 		return nil, fmt.Errorf("empty tile data")
 	}
@@ -107,6 +111,9 @@ func prepareTileData(body []byte, format string, gzipPBF bool) ([]byte, error) {
 		}
 		if config.Width <= 0 || config.Height <= 0 || uint64(config.Width)*uint64(config.Height) > maxTilePixels {
 			return nil, fmt.Errorf("image tile exceeds the 16 megapixel limit")
+		}
+		if !allowTranscode && !sameTileEncoding(configFormat, format) {
+			return nil, fmt.Errorf("image contains %s data but declares %s; convert to a new output with an explicit -format", configFormat, format)
 		}
 		var img image.Image
 		sourceFormat := configFormat

@@ -727,6 +727,7 @@ func TestRepairManifestValidationDoesNotCreateOutput(t *testing.T) {
 	for _, testcase := range []struct{ kind, report string }{
 		{"file", "invalid.txt"}, {"mbtiles", "invalid.txt"},
 		{"file", "metadata.json/errors.json"}, {"file", "conf.xml/errors.json"}, {"mbtiles", "errors.json"},
+		{"file", "maps/1/0/1.jpg/errors.json"},
 		{"mbtiles", "../tiles.json-wal/errors.json"}, {"mbtiles", "../tiles.json-journal/errors.json"},
 		{"compactv2", "conf.xml/errors.json"}, {"compactv2", "CONF.CDI/errors.json"},
 		{"compactv2", "_ALLLAYERS/l00/r0000c0000.BUNDLE/errors.json"},
@@ -737,6 +738,13 @@ func TestRepairManifestValidationDoesNotCreateOutput(t *testing.T) {
 		t.Run(testcase.kind+"/"+testcase.report, func(t *testing.T) {
 			dir := configureRegressionOutput(t)
 			viper.Set("output.format", testcase.kind)
+			if testcase.kind == "file" {
+				prefix := "maps"
+				if runtime.GOOS == "windows" {
+					prefix = "MAPS"
+				}
+				viper.Set("output.tile_path", prefix+"/{z}/{x}/{y}.{format}")
+			}
 			template := "https://example.test/{z}/{x}/{y}"
 			task := NewTask(repairIntegrationLayers(template), repairIntegrationMap(template))
 			t.Cleanup(task.Cancel)

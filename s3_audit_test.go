@@ -120,6 +120,7 @@ func TestAuditS3AppendValidatesEveryExistingTileIdentity(t *testing.T) {
 		}
 	}
 	store.put("dest/custom/notes.txt", []byte("unrelated"))
+	store.fail("HEAD dest/custom/notes.txt", http.StatusForbidden)
 	opts.OutputTilePath = "{z}_{x}_{y}"
 	if result, err := ConvertArchive(context.Background(), input, "s3://dest/custom/", opts); err != nil || result.Tiles != 2 {
 		t.Fatalf("append with original layout and unrelated file: %+v, %v", result, err)

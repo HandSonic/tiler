@@ -233,13 +233,22 @@ func (task *Task) setupFailureManifest() error {
 	}
 	if task.outformat == "file" {
 		reserved := []string{"metadata.json", "conf.xml"}
-		root, err := filepath.Abs(task.File)
-		if err != nil {
-			return err
-		}
-		relative, err := filepath.Rel(root, path)
+		relative, err := filepath.Rel(target.Path, path)
 		if err == nil && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
-			reserved = append(reserved, filepath.ToSlash(relative))
+			relative = filepath.ToSlash(relative)
+			reserved = append(reserved, relative)
+			// Conversion recognizes every {format}, even when downloading only
+			// PNG. A report or its parent must not look like a JPEG tile either.
+			depth := strings.Count(task.tilePath, "/") + 1
+			if parts := strings.Split(relative, "/"); len(parts) >= depth {
+				pattern, candidate := task.tilePath, strings.Join(parts[:depth], "/")
+				if runtime.GOOS == "windows" {
+					pattern, candidate = strings.ToLower(pattern), strings.ToLower(candidate)
+				}
+				if _, _, matched, err := parseTilePath(pattern, candidate); err == nil && matched {
+					return fmt.Errorf("failure manifest cannot occupy a tile path: %s", relative)
+				}
+			}
 		}
 		if err := validateTilePathFileConflicts(task.tilePath, task.TileMap.Format, reserved...); err != nil {
 			return err

@@ -223,7 +223,7 @@ func TestArchiveRejectsImagesMislabeledAsPBF(t *testing.T) {
 	}
 	for _, body := range [][]byte{image, packed, nested, []byte("BM"), {0, 0, 1, 0}, []byte("RIFF\x00\x00\x00\x00WEBP")} {
 		for _, source := range []string{"", PBF} {
-			if _, err := archivePrepareTileData(body, source, PBF); err == nil || !strings.Contains(err.Error(), "raster") {
+			if _, err := archivePrepareTileData(body, source, PBF, false); err == nil || !strings.Contains(err.Error(), "raster") {
 				t.Fatalf("image data accepted as PBF: %v", err)
 			}
 		}
@@ -458,6 +458,7 @@ func TestArchiveRejectsInvalidInputWithoutPublishing(t *testing.T) {
 		{"outside grid", "1/3/0.png", nil, ""},
 		{"negative zoom", "-1/0/0.png", nil, ""},
 		{"corrupt image", "0/0/0.png", []byte("broken"), ""},
+		{"PNG mislabeled as JPEG", "0/0/0.jpg", tileDataPNG(t), ""},
 		{"bad metadata", "0/0/0.png", nil, `{"bounds":"invalid"}`},
 	}
 	for _, tt := range tests {

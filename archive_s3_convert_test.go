@@ -489,6 +489,17 @@ func TestS3ConversionErrorsPreserveDestinationAndCleanScratch(t *testing.T) {
 
 func TestS3ConversionPBFAndExtensionlessTiles(t *testing.T) {
 	store, out := archiveS3Store(t)
+	// Output metadata alone must not transcode an extensionless PNG.
+	png := tileDataPNG(t)
+	store.put("source/raster/0/0/0", png)
+	store.put("source/raster/metadata.json", []byte(`{"tile_path":"{z}/{x}/{y}","format":"png"}`))
+	raster := filepath.Join(t.TempDir(), "raster.mbtiles")
+	if _, err := ConvertArchive(context.Background(), "s3://source/raster/", raster, ArchiveConvertOptions{S3: out, Metadata: map[string]string{"format": "jpg"}}); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(archiveS3ReadMBTile(t, raster, 0, 0, 0), png) {
+		t.Fatal("metadata override changed the source image")
+	}
 	vector := []byte{0x1a, 0x0b, 0x0a, 0x04, 't', 'e', 's', 't', 0x28, 0x80, 0x20, 0x78, 0x02}
 	packed, err := archiveGzip(vector)
 	if err != nil {
